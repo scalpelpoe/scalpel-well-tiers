@@ -19,3 +19,10 @@ test('extractValue prefers the %/+ tagged number over leading junk', () => {
   expect(extractValue('1,746 LIFE')).toBe(1746)
   expect(extractValue('NO NUMBER')).toBe(null)
 })
+
+test('extractValue averages the two rolls of an "Adds # to # Damage" line', () => {
+  expect(extractValue('ADDS 5 TO 12 PHYSICAL DAMAGE TO ATTACKS')).toBe(8.5)
+  expect(extractValue('Adds 2 to 3 Cold Damage')).toBe(2.5)
+  // The "to" inside "to Attacks" must not be mistaken for the range separator.
+  expect(extractValue('ADDS 60 TO 80 COLD DAMAGE')).toBe(70)
+})
