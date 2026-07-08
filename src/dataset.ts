@@ -32,14 +32,36 @@ function divisor(id: string): number {
   return 1
 }
 
-/** A single-stat mod -> its display-space tier (absolute, so negative "reduced" rolls match positive OCR). */
+/** A two-stat mod whose ids are an "Adds (a-b) to (c-d) ... Damage" pair: identical
+ *  except one carries `minimum_added`, the other `maximum_added`. These render on one
+ *  line and tier by the average of the two rolls, unlike genuine hybrids (two unrelated
+ *  stats) which must stay unmatched. */
+function isAddedDamagePair(stats: [string, number, number][]): boolean {
+  if (stats.length !== 2) return false
+  const ids = stats.map((s) => s[0])
+  if (!ids.some((id) => id.includes('minimum_added')) || !ids.some((id) => id.includes('maximum_added'))) return false
+  const canon = (id: string): string => id.replace(/m(in|ax)imum_added/, 'X')
+  return canon(ids[0]) === canon(ids[1])
+}
+
+/** A mod -> its display-space tier (absolute, so negative "reduced" rolls match positive OCR).
+ *  Single-stat mods map directly; "Adds # to # Damage" pairs map to the average of the two
+ *  stats (the convention the OCR value also averages to). Other multi-stat mods are skipped. */
 function tierFromMod(mod: ItemData['mods'][number]): Tier | null {
-  if (mod.s.length !== 1) return null
-  const [id, lo, hi] = mod.s[0]
-  const d = divisor(id)
-  const a = Math.abs(lo / d)
-  const b = Math.abs(hi / d)
-  return { min: Math.min(a, b), max: Math.max(a, b), lvl: mod.l }
+  if (mod.s.length === 1) {
+    const [id, lo, hi] = mod.s[0]
+    const d = divisor(id)
+    const a = Math.abs(lo / d)
+    const b = Math.abs(hi / d)
+    return { min: Math.min(a, b), max: Math.max(a, b), lvl: mod.l }
+  }
+  if (isAddedDamagePair(mod.s)) {
+    const [s0, s1] = mod.s
+    const lo = (Math.abs(s0[1] / divisor(s0[0])) + Math.abs(s1[1] / divisor(s1[0]))) / 2
+    const hi = (Math.abs(s0[2] / divisor(s0[0])) + Math.abs(s1[2] / divisor(s1[0]))) / 2
+    return { min: Math.min(lo, hi), max: Math.max(lo, hi), lvl: mod.l }
+  }
+  return null
 }
 
 /**
