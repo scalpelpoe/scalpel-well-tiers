@@ -1,7 +1,7 @@
 {
   "manifestVersion": 1,
   "id": "well-tiers",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "name": "Scalpel OCR",
   "description": "OCR hotkey for Well of Souls affix tiers and Runeshape Combinations reward pricing (layout row detection + per-row masked OCR)",
   "author": "scalpelpoe",

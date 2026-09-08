@@ -133,3 +133,21 @@ export function findOptionsBoundary(lines: Line[]): number | null {
   }
   return y
 }
+
+/**
+ * Tooltip-less well gate. The sparse scout can't read the dialog's small title or
+ * CONFIRM button, but it does read the three option lines, which the well centres
+ * on its column. Returns the vertical span of the mod-like scout lines (a number
+ * plus letters) whose horizontal centre is within `tol` px of `centerX`, or null
+ * when fewer than two qualify - a lone centred number is not the well.
+ */
+export function findOptionsCluster(lines: Line[], centerX: number, tol: number): { top: number; bottom: number } | null {
+  const hits = lines.filter(
+    (l) =>
+      l.text.replace(/[^A-Za-z]/g, '').length >= 3 &&
+      extractValue(l.text) != null &&
+      Math.abs(l.box.x + l.box.w / 2 - centerX) <= tol,
+  )
+  if (hits.length < 2) return null
+  return { top: Math.min(...hits.map((l) => l.box.y)), bottom: Math.max(...hits.map((l) => l.box.y + l.box.h)) }
+}

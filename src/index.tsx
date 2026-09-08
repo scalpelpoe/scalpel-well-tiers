@@ -1,7 +1,7 @@
 import type { GameCapture, ScalpelPluginContext } from '@scalpelpoe/plugin-sdk'
 import { baseIconUrl, buildTierMap } from './dataset'
 import { detectBaseType, nearestBase } from './detect'
-import { extractOptions, findOptionsBoundary } from './match'
+import { extractOptions, findOptionsBoundary, findOptionsCluster } from './match'
 import { ocrRegion, setOcrProgress, warmWorkers } from './ocr'
 import type { Line } from './segment'
 import { readRewardRows } from './row-read'
@@ -43,6 +43,8 @@ interface Diag {
   updatedAt?: number | null
   // Runeshape OCR/pricing trace (shown in the debug panel).
   debug?: string | null
+  // Well-only footer under the affix rows (e.g. "hover the item for its base").
+  tip?: string | null
 }
 interface Fire {
   token: string
@@ -74,6 +76,13 @@ const PANEL_TOP_FRAC = 0.08
 const SCOUT_W = 1100
 const READ_W = 2600
 const BASE_W = 1600
+// Tooltip-less well gate (findOptionsCluster): how far a scout line's centre may
+// sit from the well column and still count as one of its options, and the
+// vertical margin around the matched lines for the high-res options read - both
+// fractions of game HEIGHT. The margin is generous because the scout can miss
+// one of the three options; extractOptions ignores the slot/CONFIRM junk it pads in.
+const WELL_COLUMN_TOL_FRAC = 0.08
+const OPTIONS_MARGIN_FRAC = 0.1
 // Status pill (poe.ninja + freshness) anchor, in the panel header - fractions of
 // game HEIGHT from the top-left, so it tracks the header across resolutions.
 const STATUS_LEFT_FRAC = 0.39
@@ -301,13 +310,36 @@ export default function activate(ctx: ScalpelPluginContext): void {
       // well's hint/confirm tokens, so it skips full layout analysis over this
       // big region. (The Runeshape screen is handled off its own high-res read.)
       const scout = await ocrRegion(frame, { x: 0, y: 0, w: leftW, h: frame.height }, SCOUT_W, 'sparse')
+      const sidebar = frame.height * POE_SIDEBAR_RATIO
+      const wellCenter = (frame.width - sidebar) / 2
+
+      // Options strip (frame px), located one of two ways:
+      //  - hint: the item tooltip is up (the player is hovering the well's slot),
+      //    so its "...reveal the Desecrated Modifier" line marks the top and the
+      //    CONFIRM button (or a height-fraction fallback) the bottom.
+      //  - cluster: no tooltip. The scout can't read the dialog's small title or
+      //    CONFIRM, but it does read the option lines themselves, centred on the
+      //    well column - their padded span is the strip. No base is readable on
+      //    this path, so the tiers are unscoped (the panel tip says to hover).
       const hintY = findOptionsBoundary(scout.lines)
+      const cluster = hintY == null ? findOptionsCluster(scout.lines, wellCenter, frame.height * WELL_COLUMN_TOL_FRAC) : null
+      let strip: { y: number; h: number } | null = null
+      if (hintY != null) {
+        let confirmY = frame.height
+        for (const l of scout.lines) if (l.text.toUpperCase().includes('CONFIRM')) confirmY = Math.min(confirmY, l.box.y)
+        if (confirmY >= frame.height) confirmY = hintY + frame.height * 0.35
+        const pad = frame.height * 0.012
+        strip = { y: hintY - pad, h: confirmY - hintY + pad * 2 }
+      } else if (cluster) {
+        const margin = frame.height * OPTIONS_MARGIN_FRAC
+        strip = { y: cluster.top - margin, h: cluster.bottom - cluster.top + margin * 2 }
+      }
 
       // Not the Well of Souls -> try the Runeshape Combinations panel. The helper
       // does a dedicated high-res read and self-detects (showing the diagnostic
       // readout itself if nothing prices), so the low-res scout never has to read
       // the small reward text or the header.
-      if (hintY == null) {
+      if (!strip) {
         mode = 'runeshape'
         await priceRuneshapeRewards(ctx, frame, pushPhase, (text) => {
           step = text
@@ -315,35 +347,39 @@ export default function activate(ctx: ScalpelPluginContext): void {
         return
       }
 
-      let confirmY = frame.height
-      for (const l of scout.lines) if (l.text.toUpperCase().includes('CONFIRM')) confirmY = Math.min(confirmY, l.box.y)
-      if (confirmY >= frame.height) confirmY = hintY + frame.height * 0.35
-      const pad = frame.height * 0.012
-
       // Read two cropped regions at high res, CONCURRENTLY (two pooled workers):
       //  - base: the item tooltip - the right half of the playfield (right of the
-      //    well centre, left of the inventory sidebar), above the options hint.
+      //    well centre, left of the inventory sidebar), above the options strip.
       //    A dedicated pass fixes the low-res scout garbling the small base text
       //    and false-matching option words ("Arcane Surge" -> "Arcane Dirk").
-      //  - options: the affix strip below the hint line.
+      //  - options: the affix strip.
       // The base region spans scattered UI (keep full 'auto' layout - base
-      // detection is sensitive); the options strip is a clean block, so 'block'
-      // mode skips layout analysis there for speed.
+      // detection is sensitive). The options strip is read in 'sparse' mode:
+      // 'block' treats the crop as one text block, so a zone label sitting on
+      // the same row left of the dialog ("LURKING CREATURE") gets merged into
+      // the first option and the line-end words drop; sparse keeps each text
+      // blob separate and costs the same.
       step = 'Reading affixes'
       pushPhase('Reading tooltip + affixes...')
-      const sidebar = frame.height * POE_SIDEBAR_RATIO
-      const wellCenter = (frame.width - sidebar) / 2
       const [baseRead, read] = await Promise.all([
-        ocrRegion(frame, { x: wellCenter, y: 0, w: wellCenter, h: hintY }, BASE_W),
-        ocrRegion(frame, { x: 0, y: hintY - pad, w: frame.width * 0.62, h: confirmY - hintY + pad * 2 }, READ_W, 'block'),
+        ocrRegion(frame, { x: wellCenter, y: 0, w: wellCenter, h: hintY ?? strip.y }, BASE_W),
+        ocrRegion(frame, { x: 0, y: strip.y, w: frame.width * 0.62, h: strip.h }, READ_W, 'sparse'),
       ])
       const base = detectBaseType(baseRead.words)?.name ?? null
       // When the base isn't recognised, show the nearest base name + OCR distance
-      // so a miss is diagnosable (char errors vs base text not read at all).
-      const near = base ? null : nearestBase(baseRead.words)
+      // so a miss is diagnosable (char errors vs base text not read at all). On
+      // the tooltip-less path there is no base text to diagnose: say so, and tip
+      // the player to hover the item.
+      const near = base || hintY == null ? null : nearestBase(baseRead.words)
       const baseLabel: string =
-        base ?? (near ? `unknown (nearest: ${near.name} ~${near.dist})` : 'unknown (no base text read)')
+        base ??
+        (hintY == null
+          ? 'unknown (no item tooltip)'
+          : near
+            ? `unknown (nearest: ${near.name} ~${near.dist})`
+            : 'unknown (no base text read)')
       const baseIcon = base ? baseIconUrl(base) : null
+      const tip = base || hintY != null ? null : 'Hover the item in the well for base-scoped tiers.'
 
       step = 'Matching tiers'
       pushPhase('Matching tiers...')
@@ -363,8 +399,15 @@ export default function activate(ctx: ScalpelPluginContext): void {
         text: affixLabel(o.key),
         top: o.result.rank === o.result.count,
       }))
-      await setFire(ctx, true, 'well', items, { loading: false, base: baseLabel, icon: baseIcon, mods, note: mods.length ? null : 'No options read' })
-      ctx.log(`well-tiers: base=${base ?? 'unknown'}, ${items.length} tiers`)
+      await setFire(ctx, true, 'well', items, {
+        loading: false,
+        base: baseLabel,
+        icon: baseIcon,
+        mods,
+        note: mods.length ? null : 'No options read',
+        tip,
+      })
+      ctx.log(`well-tiers: well via ${hintY != null ? 'hint' : 'cluster'}, base=${base ?? 'unknown'}, ${items.length} tiers`)
     } finally {
       setOcrProgress(null)
       busy = false
@@ -518,6 +561,12 @@ export default function activate(ctx: ScalpelPluginContext): void {
         rows.appendChild(row)
       })
       panel.appendChild(rows)
+      if (d.tip) {
+        const tip = document.createElement('div')
+        tip.style.cssText = 'padding:6px 12px 9px;color:#9e9480;font-size:11px;border-top:1px solid rgba(56,56,77,0.5)'
+        tip.textContent = d.tip
+        panel.appendChild(tip)
+      }
       return panel
     }
 

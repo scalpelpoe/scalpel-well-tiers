@@ -1,5 +1,5 @@
 import { buildTierMap } from './dataset'
-import { extractOptions, findOptionsBoundary, resolveTier, valueToTier } from './match'
+import { extractOptions, findOptionsBoundary, findOptionsCluster, resolveTier, valueToTier } from './match'
 import type { Line } from './segment'
 
 const map = buildTierMap()
@@ -53,4 +53,38 @@ test('findOptionsBoundary returns the bottom of the reveal-hint line', () => {
 
 test('findOptionsBoundary is null when no hint present', () => {
   expect(findOptionsBoundary([{ text: '+174 TO MAXIMUM MANA', box: { x: 0, y: 0, w: 10, h: 10 } }])).toBe(null)
+})
+
+// Scout lines from a well screen with NO item tooltip (the player isn't hovering
+// the slot): the dialog's own title/CONFIRM are too small for the sparse scout,
+// so the only readable text is the three option lines, centred on the well
+// column. Frame-px positions from a 1828x922 capture (well centre x=630).
+const wellCenter = 630
+const tol = 922 * 0.12
+const centred = (text: string, y: number, w = 380, h = 14): Line => ({ text, box: { x: wellCenter - w / 2, y, w, h } })
+
+test('findOptionsCluster returns the Y span of the centred option lines', () => {
+  const lines = [
+    { text: 'Life', box: { x: 44, y: 700, w: 30, h: 14 } },
+    centred('169% DAMAGE WITH SPELLS THAT COST', 512, 400, 33),
+    centred('GAIN 29% OF DAMAGE AS EXTRA LIGHTNING DAMAGE', 599),
+    centred('+174 TO MAXIMUM', 671, 180, 12),
+    { text: '700/700', box: { x: 117, y: 720, w: 60, h: 17 } },
+  ]
+  expect(findOptionsCluster(lines, wellCenter, tol)).toEqual({ top: 512, bottom: 683 })
+})
+
+test('findOptionsCluster ignores mod lines that are not on the well column (item tooltip to the right)', () => {
+  const lines = [
+    { text: '44% INCREASED COLD DAMAGE', box: { x: 967, y: 382, w: 200, h: 13 } },
+    { text: '76% INCREASED CRITICAL HIT CHANCE FOR SPELLS', box: { x: 900, y: 401, w: 340, h: 13 } },
+    { text: '18% INCREASED CRITICAL SPELL DAMAGE BONUS', box: { x: 907, y: 420, w: 320, h: 13 } },
+  ]
+  expect(findOptionsCluster(lines, wellCenter, tol)).toBe(null)
+})
+
+test('findOptionsCluster needs at least two mod-like lines (one centred number is not the well)', () => {
+  expect(findOptionsCluster([centred('GAIN 29% OF DAMAGE AS EXTRA LIGHTNING DAMAGE', 599)], wellCenter, tol)).toBe(null)
+  // Numbers without mod text (timers, counts, junk) don't count.
+  expect(findOptionsCluster([centred('5', 445, 10, 11), centred('2', 323, 10, 17), centred('700/700', 720, 60, 17)], wellCenter, tol)).toBe(null)
 })
