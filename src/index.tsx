@@ -4,7 +4,7 @@ import { detectBaseType, nearestBase } from './detect'
 import { extractOptions, findOptionsBoundary, findOptionsCluster } from './match'
 import { ocrRegion, setOcrProgress, warmWorkers } from './ocr'
 import type { Line } from './segment'
-import { readRewardRows } from './row-read'
+import { hasRuneParchment, readRewardColumn, readRewardRows, type RowReadResult } from './row-read'
 import {
   buildPriceIndex,
   diagnoseCandidates,
@@ -174,11 +174,12 @@ async function priceRuneshapeRewards(
   frame: GameCapture,
   pushPhase: (text: string) => void,
   setStep: (text: string) => void,
+  preRead?: RowReadResult,
 ): Promise<void> {
   setStep('Reading rewards')
   pushPhase('Reading rewards...')
 
-  const { lines: rowLines, candidates, method } = await readRewardRows(frame, (row, total) => {
+  const { lines: rowLines, candidates, method } = preRead ?? await readRewardRows(frame, (row, total) => {
     pushPhase(`Reading row ${row}/${total}...`)
   })
 
@@ -304,6 +305,17 @@ export default function activate(ctx: ScalpelPluginContext): void {
     try {
       await setFire(ctx, true, 'well', [], { loading: true, base: null, mods: [], note: null, phase: 'Scanning screen...' })
       ctx.openOverlay()
+
+      // The parchment and known rewards identify runes without the broad Well scout.
+      // Keep the established Well path when the panel is absent or unrecognized.
+      if (hasRuneParchment(frame)) {
+        const rewards = await readRewardColumn(frame)
+        if (rewards.candidates.some(candidate => isKnownRewardName(candidate.name))) {
+          mode = 'runeshape'
+          await priceRuneshapeRewards(ctx, frame, pushPhase, (next) => { step = next }, rewards)
+          return
+        }
+      }
 
       const leftW = frame.width * 0.72
       // 'sparse' mode + a lower target width: the scout only needs to locate the

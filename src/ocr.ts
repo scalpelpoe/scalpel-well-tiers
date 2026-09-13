@@ -101,7 +101,7 @@ export interface OcrResult {
   lines: Line[]
 }
 
-export type OcrPreprocess = 'none' | 'reward-text'
+export type OcrPreprocess = 'none' | 'reward-text' | 'parchment'
 
 type TW = { text: string; confidence: number; bbox: { x0: number; y0: number; x1: number; y1: number } }
 
@@ -217,11 +217,16 @@ export async function ocrRegion(
   const outH = Math.max(1, Math.round(rh * scale))
 
   const full = document.createElement('canvas')
-  full.width = frame.width
-  full.height = frame.height
+  full.width = rw
+  full.height = rh
   const fctx = full.getContext('2d')
   if (!fctx) return { words: [], lines: [] }
-  fctx.putImageData(new ImageData(new Uint8ClampedArray(frame.pixels), frame.width, frame.height), 0, 0)
+  const cropped = new Uint8ClampedArray(rw * rh * 4)
+  for (let y = 0; y < rh; y++) {
+    const start = ((ry + y) * frame.width + rx) * 4
+    cropped.set(frame.pixels.subarray(start, start + rw * 4), y * rw * 4)
+  }
+  fctx.putImageData(new ImageData(cropped, rw, rh), 0, 0)
 
   const out = document.createElement('canvas')
   out.width = outW
@@ -235,10 +240,16 @@ export async function ocrRegion(
   // heavily-upscaled reward pass ever needs nearest-neighbor, opt that pass out
   // explicitly rather than flipping the global default.
   octx.imageSmoothingEnabled = true
-  octx.drawImage(full, rx, ry, rw, rh, 0, 0, outW, outH)
+  octx.drawImage(full, 0, 0, rw, rh, 0, 0, outW, outH)
 
   const img = octx.getImageData(0, 0, outW, outH)
-  if (preprocess === 'reward-text') {
+  if (preprocess === 'parchment') {
+    for (let i = 0; i < img.data.length; i += 4) {
+      const value = Math.max(img.data[i]!, img.data[i + 1]!, img.data[i + 2]!) < 75 ? 0 : 255
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = value
+    }
+    octx.putImageData(img, 0, 0)
+  } else if (preprocess === 'reward-text') {
     applyRewardTextMask(img)
     octx.putImageData(img, 0, 0)
   } else {
