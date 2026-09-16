@@ -17,6 +17,7 @@ declare module '@scalpelpoe/plugin-sdk' {
     graph?: (number | null)[]
   }
   interface PricesApi {
+    getSkillPrice?(name: string, level: number): Promise<(PriceEntry & { sampleSize: number; updatedAt: number }) | null>
     getPrices(opts?: { category?: string }): Promise<{ prices: PriceEntry[]; updatedAt: number | null }>
     refresh(): Promise<void>
     onChange(handler: () => void): () => void

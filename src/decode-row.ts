@@ -11,9 +11,11 @@ export interface DecodedRow {
   name: string
   explicit: boolean
   raw: string
+  skill?: { name: string; level: number }
 }
 
 function resolveName(name: string): string {
+  if (/\(Level\s+\d+\)$/i.test(name)) return name
   const expanded = expandTruncatedRewardName(name)
   return matchCanonicalRewardName(expanded) ?? matchCanonicalRewardName(name) ?? expanded
 }
@@ -22,6 +24,14 @@ function resolveName(name: string): string {
 export function decodeRowText(raw: string): DecodedRow | null {
   const text = sanitizeOcrRewardLine(raw)
   if (!text || text.length < 3) return null
+  // Runeshape skill rewards have a level label, not an "Nx" quantity prefix.
+  const prefix = text.match(/^Skill\s*\(?Level\s*(\d+)\)?\s*[:\-]\s*(.+)$/i)
+  const suffix = text.match(/^Skill\s*:\s*(.+?)\s*\(Level\s*(\d+)\)$/i)
+  const skill = prefix ? { level: prefix[1], name: prefix[2] } : suffix ? { level: suffix[2], name: suffix[1] } : null
+  if (skill) {
+    return { qty: 1, name: `${skill.name!.trim()} (Level ${Number(skill.level)})`, explicit: true, raw: text,
+      skill: { name: skill.name!.trim(), level: Number(skill.level) } }
+  }
 
   const segments = extractRewardSegments(text)
   if (segments.length > 0) {

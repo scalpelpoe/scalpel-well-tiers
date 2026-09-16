@@ -85,7 +85,13 @@ export async function readRewardRows(
     if (decoded) {
       const name = expandTruncatedRewardName(decoded.name)
       lines.push({ text: decoded.raw, box })
-      candidates.push({ qty: decoded.qty, name, box, explicit: true })
+      candidates.push({
+        qty: decoded.qty,
+        name,
+        box,
+        explicit: true,
+        ...(decoded.skill ? { skill: decoded.skill } : {}),
+      })
     } else {
       const fallback = reads.find((r) => r.length > 2) ?? ''
       lines.push({ text: fallback || `(row ${i + 1})`, box })
