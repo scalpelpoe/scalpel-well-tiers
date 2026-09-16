@@ -14,6 +14,7 @@ import {
 } from './rewards'
 import { canonicalRewardCount, isKnownRewardName } from './rewards-catalog'
 import { SCALPEL_ICON } from './scalpel-icon'
+import { enrichSkillPrices } from './skill-prices'
 
 // Which supported screen this fire is for - selects the render path.
 type Mode = 'well' | 'runeshape'
@@ -146,8 +147,11 @@ const prettyStatus = (status: string, step: string): string => {
   return step
 }
 
-const setFire = (ctx: ScalpelPluginContext, open: boolean, mode: Mode, items: Label[], diag: Diag): Promise<void> =>
-  ctx.storage.set('lastFire', { token: String(Date.now()), firedAt: Date.now(), open, mode, items, diag } satisfies Fire)
+const setFire = async (ctx: ScalpelPluginContext, open: boolean, mode: Mode, items: Label[], diag: Diag): Promise<string> => {
+  const token = crypto.randomUUID()
+  await ctx.storage.set('lastFire', { token, firedAt: Date.now(), open, mode, items, diag } satisfies Fire)
+  return token
+}
 
 // Minor words kept lowercase in the title-cased affix label (except as word 1).
 const MINOR_WORDS = new Set(['of', 'the', 'on', 'to', 'per', 'with', 'and', 'a', 'an', 'in', 'for'])
@@ -205,7 +209,7 @@ async function priceRuneshapeRewards(
     priced = priceRewards(candidates, priceIndex)
   }
 
-  const debug = formatRuneshapeDebug(method, rowLines, candidates, priceIndex, priced.length, priceCount)
+  let debug = formatRuneshapeDebug(method, rowLines, candidates, priceIndex, priced.length, priceCount)
   ctx.log(`well-tiers: runeshape debug\n${debug}`)
 
   // A real Runeshape page has rows that price to a value or match the reward
@@ -231,23 +235,37 @@ async function priceRuneshapeRewards(
     return
   }
 
-  const maxVal = priced.reduce((m, p) => (p.value != null && p.value > m ? p.value : m), 0)
-  // Only the per-row Y comes from the OCR box; the X column is a single
-  // left-anchored value applied (and tuned) in the overlay render.
-  const items: Label[] = priced.map((p) => ({
-    y: frame.origin.y + (p.box.y + p.box.h / 2) / frame.scale,
-    text: p.text,
-    top: maxVal > 0 && p.value === maxVal,
-  }))
-  await setFire(ctx, true, 'runeshape', items, {
-    loading: false,
-    base: null,
-    mods: [],
-    note: items.length ? null : 'No rewards read',
-    updatedAt,
-    debug,
-  })
-  ctx.log(`well-tiers: runeshape, ${items.length} rewards priced`)
+  const publish = async (note?: string): Promise<string> => {
+    const maxVal = priced.reduce((m, p) => (p.value != null && p.value > m ? p.value : m), 0)
+    // Only the per-row Y comes from the OCR box; the X column is a single
+    // left-anchored value applied (and tuned) in the overlay render.
+    const items: Label[] = priced.map((p) => ({
+      y: frame.origin.y + (p.box.y + p.box.h / 2) / frame.scale,
+      text: p.text,
+      top: maxVal > 0 && p.value === maxVal,
+    }))
+    return setFire(ctx, true, 'runeshape', items, {
+      loading: false,
+      base: null,
+      mods: [],
+      note: note ?? (items.length ? null : 'No rewards read'),
+      updatedAt,
+      debug,
+    })
+  }
+  const lookup = ctx.prices.getSkillPrice?.bind(ctx.prices)
+  let token = await publish(lookup && candidates.some(c => c.skill && priceRewards([c], priceIndex)[0]?.value == null) ? 'Looking up skill prices...' : undefined)
+  ctx.log(`well-tiers: runeshape, ${priced.length} rewards priced`)
+  if (lookup) {
+    void enrichSkillPrices(candidates, priceIndex, lookup, async () => {
+      const fire = await ctx.storage.get<Fire>('lastFire')
+      return !!fire?.open && fire.token === token
+    }, async (index, note) => {
+      priced = priceRewards(candidates, index)
+      debug = formatRuneshapeDebug(method, rowLines, candidates, index, priced.length, priceCount)
+      token = await publish(note)
+    }).catch(error => ctx.log(`well-tiers: skill lookup failed (${String(error)})`))
+  }
 }
 
 export default function activate(ctx: ScalpelPluginContext): void {

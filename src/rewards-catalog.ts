@@ -65,6 +65,7 @@ export function matchCanonicalRewardNameStrict(name: string): string | null {
 
 /** True when the OCR name matches a known Runeshape reward from the game catalog. */
 export function isKnownRewardName(name: string): boolean {
+  if (/^[a-z][a-z '\-]+ \(Level \d+\)$/i.test(name) || /^Thaumaturgic Flux$/i.test(name)) return true
   return matchCanonicalRewardName(name) != null
 }
 

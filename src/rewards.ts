@@ -6,6 +6,7 @@ import type { Box, Line } from './segment'
  *  count ("Nx") is small and often dropped by OCR, so it's optional: `qty`
  *  defaults to 1 and `explicit` records whether the prefix was actually read. */
 export interface Candidate {
+  skill?: { name: string; level: number }
   qty: number
   name: string
   box: Box
@@ -27,6 +28,7 @@ export interface PricedReward {
 /** Just the price fields rewards.ts needs from a host PriceEntry. Kept local and
  *  structural so this module has no SDK dependency and stays unit-testable. */
 export interface PriceLike {
+  estimated?: boolean
   name: string
   chaosValue: number
   divineValue?: number
@@ -161,6 +163,8 @@ export function cleanOcrRewardName(name: string): string {
 
 /** Expand common Runeshape truncations before catalog + price lookup. */
 export function expandTruncatedRewardName(name: string): string {
+  // Keep explicit levels: dropping one can substitute a different gem/Flux price.
+  if (/\(Level\s+\d+\)$/i.test(name)) return name
   const n = norm(name)
   if (n === 'prism' || n.endsWith(' prism') || (/\bprism\b/.test(n) && !n.includes('gemcutter'))) {
     return "Gemcutter's Prism"
@@ -423,7 +427,8 @@ function resolve(index: PriceIndex, name: string): PriceLike | null {
   const n = norm(expanded)
   const uncut = resolveUncutFamily(index, n)
   if (uncut) return uncut
-  const list = index.get(n) ?? fuzzy(index, n) ?? resolvePartial(index, n)
+  // Levels are price-defining: never fuzzy-match a different level or gem.
+  const list = /\blevel \d+$/.test(n) ? index.get(n) : index.get(n) ?? fuzzy(index, n) ?? resolvePartial(index, n)
   if (!list || list.length === 0) return null
   const v0 = list[0].chaosValue
   if (list.length > 1 && list.some((e) => e.chaosValue !== v0)) return null
@@ -491,6 +496,7 @@ export function explainPriceLookup(index: PriceIndex, name: string): string {
     }
     return `${prefix}exact -> ${exact[0].name}`
   }
+  if (/\blevel \d+$/.test(n)) return `${prefix}no price for this exact name and level`
   const fuzz = fuzzy(index, n)
   if (fuzz) {
     const v0 = fuzz[0].chaosValue
@@ -571,6 +577,14 @@ export function priceRewards(candidates: Candidate[], index: PriceIndex): Priced
   const ready = completeOrbOfFragments(candidates, index)
   const out: PricedReward[] = []
   for (const c of ready) {
+    if (norm(c.name) === 'thaumaturgic flux') {
+      const levels = [...index.entries()].filter(([name]) => /^thaumaturgic flux level \d+$/.test(name)).flatMap(([, entries]) => entries)
+      const values = levels.map(entry => entry.chaosValue * c.qty).filter(value => Number.isFinite(value) && value > 0)
+      if (values.length) {
+        out.push({ qty: c.qty, name: c.name, box: c.box, text: `${fmtNum(Math.min(...values))}–${fmtNum(Math.max(...values))} ex (level?)`, value: null })
+        continue
+      }
+    }
     const entry = resolve(index, c.name)
     if (!entry) {
       if (c.explicit || looksLikeReward(c.name)) {
@@ -580,7 +594,7 @@ export function priceRewards(candidates: Candidate[], index: PriceIndex): Priced
     }
     const totalEx = entry.chaosValue * c.qty
     const totalDiv = entry.divineValue != null ? entry.divineValue * c.qty : null
-    const text = totalDiv != null && totalDiv >= 1 ? `${fmtNum(totalDiv)} div` : `${fmtNum(totalEx)} ex`
+    const text = (entry.estimated ? '~' : '') + (totalDiv != null && totalDiv >= 1 ? `${fmtNum(totalDiv)} div` : `${fmtNum(totalEx)} ex`)
     out.push({ qty: c.qty, name: entry.name, box: c.box, text, value: totalEx })
   }
   return out
