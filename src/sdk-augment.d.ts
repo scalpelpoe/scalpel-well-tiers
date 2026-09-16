@@ -9,6 +9,10 @@
 export {}
 
 declare module '@scalpelpoe/plugin-sdk' {
+  interface RegisterOverlayOptions {
+    dismissOnEscape?: boolean
+    dismissOnGameClick?: boolean
+  }
   interface PriceEntry {
     name: string
     category: string
@@ -22,6 +26,8 @@ declare module '@scalpelpoe/plugin-sdk' {
     onChange(handler: () => void): () => void
   }
   interface ScalpelPluginContext {
+    isOverlayVisible?(): Promise<boolean>
+    onOverlayVisibility(handler: (visible: boolean) => void): () => void
     setInteractiveRegion(rect: { x: number; y: number; width: number; height: number } | null): void
     readonly prices: PricesApi
   }

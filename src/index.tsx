@@ -232,6 +232,7 @@ async function priceRuneshapeRewards(
   }
 
   const maxVal = priced.reduce((m, p) => (p.value != null && p.value > m ? p.value : m), 0)
+  const unlisted = priced.filter(p => p.text === 'N/A').map(p => p.name)
   // Only the per-row Y comes from the OCR box; the X column is a single
   // left-anchored value applied (and tuned) in the overlay render.
   const items: Label[] = priced.map((p) => ({
@@ -243,7 +244,7 @@ async function priceRuneshapeRewards(
     loading: false,
     base: null,
     mods: [],
-    note: items.length ? null : 'No rewards read',
+    note: unlisted.length ? `No reliable market price: ${[...new Set(unlisted)].join(', ')}` : items.length ? null : 'No rewards read',
     updatedAt,
     debug,
   })
@@ -254,6 +255,10 @@ export default function activate(ctx: ScalpelPluginContext): void {
   if (ctx.getPoeVersion() !== 2) return
 
   let busy = false
+  // A saved result from a previous process is not an open overlay in this one.
+  const ready = !location.pathname.includes('annotation')
+    ? setFire(ctx, false, 'well', [], EMPTY_DIAG)
+    : Promise.resolve()
 
   // Pre-warm the OCR engine in the background so the first hotkey at the well
   // doesn't pay the multi-second init. OCR only runs in the hotkey handler (the
@@ -263,45 +268,52 @@ export default function activate(ctx: ScalpelPluginContext): void {
 
   ctx.registerHotkey({ label: 'Reveal well tiers' }, async () => {
     if (busy) return
-    // If something is already on screen, the hotkey just closes it - never
-    // recapture (that would OCR our own labels back into the image).
-    const cur = await ctx.storage.get<Fire>('lastFire')
-    if (cur?.open) {
-      await setFire(ctx, false, 'well', [], EMPTY_DIAG)
-      ctx.closeOverlay()
-      return
-    }
-
-    const frame: GameCapture | null = await ctx.captureGameWindow()
-    if (!frame) {
-      ctx.log('well-tiers: PoE not focused')
-      return
-    }
     busy = true
-    // Surface what the OCR engine is doing - the first-run engine init is the
-    // multi-second cost - so the panel explains the wait instead of a blank
-    // "loading". Phase writes are throttled (identical text within 150ms is
-    // dropped) since tesseract's logger fires far faster than the 250ms poll.
-    let step = 'Scanning screen'
-    // Selected once the scout classifies the screen; loading writes before that
-    // default to 'well'. Captured by pushPhase so each phase write tags the
-    // right render path.
-    let mode: Mode = 'well'
-    let lastPhaseWrite = 0
-    let lastPhaseText = ''
-    const pushPhase = (text: string): void => {
-      const now = Date.now()
-      if (text === lastPhaseText && now - lastPhaseWrite < 150) return
-      lastPhaseText = text
-      lastPhaseWrite = now
-      void setFire(ctx, true, mode, [], { loading: true, base: null, mods: [], note: null, phase: text })
-    }
-    setOcrProgress((status, progress) => {
-      const label = prettyStatus(status, step)
-      const pct = Math.round(progress * 100)
-      pushPhase(pct > 0 && pct < 100 ? `${label}... ${pct}%` : `${label}...`)
-    })
     try {
+      await ready
+      // If something is already on screen, the hotkey just closes it - never
+      // recapture (that would OCR our own labels back into the image).
+      const cur = await ctx.storage.get<Fire>('lastFire')
+      if (cur?.open && ((await ctx.isOverlayVisible?.()) ?? true)) {
+        await setFire(ctx, false, 'well', [], EMPTY_DIAG)
+        ctx.closeOverlay()
+        return
+      }
+
+      let frame: GameCapture | null = await ctx.captureGameWindow()
+      // A radial selection closes a separate window before capture. Allow the
+      // compositor handoff to settle; every attempt retains the host focus gate.
+      for (let attempt = 0; !frame && attempt < 3; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 50))
+        frame = await ctx.captureGameWindow()
+      }
+      if (!frame) {
+        ctx.log('well-tiers: PoE not focused')
+        return
+      }
+      // Surface what the OCR engine is doing - the first-run engine init is the
+      // multi-second cost - so the panel explains the wait instead of a blank
+      // "loading". Phase writes are throttled (identical text within 150ms is
+      // dropped) since tesseract's logger fires far faster than the 250ms poll.
+      let step = 'Scanning screen'
+      // Selected once the scout classifies the screen; loading writes before that
+      // default to 'well'. Captured by pushPhase so each phase write tags the
+      // right render path.
+      let mode: Mode = 'well'
+      let lastPhaseWrite = 0
+      let lastPhaseText = ''
+      const pushPhase = (text: string): void => {
+        const now = Date.now()
+        if (text === lastPhaseText && now - lastPhaseWrite < 150) return
+        lastPhaseText = text
+        lastPhaseWrite = now
+        void setFire(ctx, true, mode, [], { loading: true, base: null, mods: [], note: null, phase: text })
+      }
+      setOcrProgress((status, progress) => {
+        const label = prettyStatus(status, step)
+        const pct = Math.round(progress * 100)
+        pushPhase(pct > 0 && pct < 100 ? `${label}... ${pct}%` : `${label}...`)
+      })
       await setFire(ctx, true, 'well', [], { loading: true, base: null, mods: [], note: null, phase: 'Scanning screen...' })
       ctx.openOverlay()
 
@@ -414,7 +426,7 @@ export default function activate(ctx: ScalpelPluginContext): void {
     }
   })
 
-  ctx.registerOverlay({ mode: 'annotation', title: 'Scalpel OCR' }, (container) => {
+  ctx.registerOverlay({ mode: 'annotation', title: 'Scalpel OCR', dismissOnEscape: true, dismissOnGameClick: true }, (container) => {
     let drawnToken = ''
     let current: { items: Label[]; diag: Diag; mode: Mode } | null = null
 
@@ -427,13 +439,20 @@ export default function activate(ctx: ScalpelPluginContext): void {
     // Drop the interactive region so the whole overlay is click-through again.
     const clearInteractive = () => ctx.setInteractiveRegion(null)
 
-    const close = () => {
+    const clearResult = () => {
       current = null
       clearInteractive()
       container.innerHTML = ''
       void setFire(ctx, false, 'well', [], EMPTY_DIAG)
-      ctx.closeOverlay()
     }
+    const close = () => { clearResult(); ctx.closeOverlay() }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') close()
+    }
+    window.addEventListener('keydown', onKey)
+    const stopVisibility = ctx.onOverlayVisibility((visible) => {
+      if (!visible) clearResult()
+    })
 
     // "4m ago" relative time for the reward price freshness line.
     const agoText = (ts: number): string => {
@@ -571,8 +590,8 @@ export default function activate(ctx: ScalpelPluginContext): void {
     }
 
     // Runeshape rewards: inline price labels next to each row + a small status
-    // pill. No chrome panel (it would cover the game's own panel), so the overlay
-    // stays fully click-through and the hotkey is the only way to dismiss it.
+    // pill. Only the status/close control takes mouse input; reward badges pass
+    // clicks through to the game. The host also dismisses this transient overlay on Esc.
     const drawRuneshape = (state: { items: Label[]; diag: Diag }) => {
       clearInteractive()
       const d = state.diag
@@ -604,6 +623,17 @@ export default function activate(ctx: ScalpelPluginContext): void {
         pill.textContent = parts.join(' · ')
       }
       container.appendChild(pill)
+      const closeButton = document.createElement('button')
+      closeButton.type = 'button'
+      closeButton.textContent = '×'
+      closeButton.setAttribute('aria-label', 'Close OCR results')
+      closeButton.title = 'Close OCR results (Esc / F8)'
+      closeButton.style.cssText = 'margin-left:10px;background:none;border:0;color:inherit;cursor:pointer;font-size:18px;pointer-events:auto'
+      closeButton.addEventListener('click', close)
+      pill.appendChild(closeButton)
+      pill.style.pointerEvents = 'auto'
+      const bounds = pill.getBoundingClientRect()
+      ctx.setInteractiveRegion({ x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height })
 
       if (d.debug && debugOverlayEnabled()) {
         const dbg = document.createElement('div')
@@ -615,6 +645,9 @@ export default function activate(ctx: ScalpelPluginContext): void {
         const body = document.createElement('div')
         body.textContent = d.debug
         dbg.append(title, body)
+        const debugClose = closeButton.cloneNode(true) as HTMLButtonElement
+        debugClose.addEventListener('click', close)
+        title.appendChild(debugClose)
         container.appendChild(dbg)
         const r = dbg.getBoundingClientRect()
         ctx.setInteractiveRegion({ x: r.x, y: r.y, width: r.width, height: r.height })
@@ -672,6 +705,8 @@ export default function activate(ctx: ScalpelPluginContext): void {
     const id = setInterval(tick, 250)
     return () => {
       clearInterval(id)
+      stopVisibility()
+      window.removeEventListener('keydown', onKey)
       clearInteractive()
     }
   })
