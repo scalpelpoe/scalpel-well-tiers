@@ -20,7 +20,7 @@ function resolveName(name: string): string {
 
 /** Turn one row's noisy read into a catalog name when possible. */
 export function decodeRowText(raw: string): DecodedRow | null {
-  const text = sanitizeOcrRewardLine(raw)
+  const text = sanitizeOcrRewardLine(raw).replace(/^[Il]([xX]\s)/, '1$1')
   if (!text || text.length < 3) return null
 
   const segments = extractRewardSegments(text)

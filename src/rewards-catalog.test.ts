@@ -1,5 +1,12 @@
 import { matchCanonicalRewardName, isKnownRewardName, canonicalRewardCount } from './rewards-catalog'
 import catalog from './data/runeshape-rewards.json'
+import { decodeRowText } from './decode-row'
+
+test('recognizes alloy rewards visible in the Runeshape dialog', () => {
+  expect(matchCanonicalRewardName('Cvclonic Alloy')).toBe('Cyclonic Alloy')
+  expect(matchCanonicalRewardName('Expansive Alloy')).toBe('Expansive Alloy')
+  expect(decodeRowText('Ix Expansive Allov')).toMatchObject({ qty: 1, name: 'Expansive Alloy', explicit: true })
+})
 
 test('catalog includes warding and standard socket runes', () => {
   expect(canonicalRewardCount()).toBeGreaterThan(100)

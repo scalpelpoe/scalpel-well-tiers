@@ -5,6 +5,76 @@ import { pickBestRowDecode, RUNESHAPE_READER_VERSION } from './decode-row'
 import { ocrRegion, stabilizeRewardLines } from './ocr'
 import { expandTruncatedRewardName, type Candidate } from './rewards'
 import type { Box, Line } from './segment'
+import { matchCanonicalRewardName } from './rewards-catalog'
+
+/** Scan the full parchment, including rows below the usual eight-row layout. */
+export function rewardColumn(frame: Pick<GameCapture, 'height'>): Box {
+  return { x: frame.height * 0.20, y: frame.height * 0.135, w: frame.height * 0.303, h: frame.height * 0.565 }
+}
+
+/** Cheap routing hint; callers also require recognized rewards before selecting runes. */
+export function hasRuneParchment(frame: Pick<GameCapture, 'pixels' | 'width' | 'height'>): boolean {
+  let light = 0
+  let sampled = 0
+  const region = rewardColumn(frame)
+  for (let y = Math.round(region.y); y < Math.min(frame.height, region.y + region.h); y += 12) {
+    for (let x = Math.round(region.x); x < Math.min(frame.width, region.x + region.w); x += 12) {
+      const i = (y * frame.width + x) * 4
+      if (Math.min(frame.pixels[i]!, frame.pixels[i + 1]!, frame.pixels[i + 2]!) > 120) light++
+      sampled++
+    }
+  }
+  // Empty parchment below a short list is considerably darker than reward strips.
+  return sampled > 0 && light / sampled > 0.30
+}
+
+/** Locate dark lettering on the light parchment without OCR or a guessed row grid. */
+export function parchmentRows(frame: Pick<GameCapture, 'pixels' | 'width' | 'height'>): Box[] {
+  const region = rewardColumn(frame)
+  const rows: Box[] = []
+  let start = -1
+  let last = -1
+  const gap = Math.max(2, Math.round(frame.height * 0.004))
+  const flush = () => {
+    if (start >= 0 && last - start >= frame.height * 0.007 && last - start < frame.height * 0.035) {
+      rows.push({ x: region.x, y: start - 3, w: region.w, h: last - start + 7 })
+    }
+    start = last = -1
+  }
+  for (let y = Math.round(region.y); y < Math.min(frame.height, region.y + region.h); y++) {
+    let count = 0
+    for (let x = Math.round(frame.height * 0.32); x < Math.min(frame.width, region.x + region.w); x++) {
+      const offset = (y * frame.width + x) * 4
+      if (Math.max(frame.pixels[offset]!, frame.pixels[offset + 1]!, frame.pixels[offset + 2]!) < 75) count++
+    }
+    if (count >= 4 && count < frame.height * 0.10) {
+      if (start < 0) start = y
+      last = y
+    } else if (start >= 0 && y - last > gap) flush()
+  }
+  flush()
+  return rows
+}
+
+export async function readRewardColumn(frame: GameCapture): Promise<RowReadResult> {
+  const rows = parchmentRows(frame)
+  const lines: Line[] = []
+  const candidates: Candidate[] = []
+  for (const box of rows) {
+    const result = await ocrRegion(frame, box, 900, 'line', 'parchment')
+    const row = { text: result.words.map(word => word.text).join(' '), box }
+    let decoded = pickBestRowDecode([row.text])
+    // Paper texture can look like text; only explicit quantities identify rewards.
+    if (!decoded?.explicit || !matchCanonicalRewardName(decoded.name)) {
+      const retry = await ocrRegion(frame, box, 1800, 'line')
+      decoded = pickBestRowDecode([retry.words.map(word => word.text).join(' '), row.text]) ?? decoded
+    }
+    if (!decoded?.explicit) continue
+    lines.push({ text: decoded.raw, box: row.box })
+    candidates.push({ qty: decoded.qty, name: decoded.name, box: row.box, explicit: decoded.explicit })
+  }
+  return { lines, candidates, method: `full-panel text bands (${candidates.length} rows, selective retries)` }
+}
 
 export const PANEL_TOP_FRAC = 0.05
 export const PANEL_W_FRAC = 0.56
@@ -70,6 +140,8 @@ export async function readRewardRows(
   frame: GameCapture,
   onRow?: (index: number, total: number) => void,
 ): Promise<RowReadResult> {
+  const fast = await readRewardColumn(frame)
+  if (fast.candidates.length) return fast
   const panel = panelRect(frame)
   const { bands, method: detectMethod, peakCount } = detectRewardRowBands(frame, panel)
   const lines: Line[] = []
